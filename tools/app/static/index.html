@@ -70,6 +70,9 @@ let selectedHashes = new Set();
 let eventSource = null;
 let totalExpected = 0;
 let received = 0;
+let shownPaths = new Set();
+let pollTimer = null;
+let lastNotifiedStatus = null;
 
 function showToast(msg, type='success') {
     toast.textContent = msg;
@@ -82,6 +85,8 @@ function updateUI() {
 }
 
 function createCard(data) {
+    if (!data.path || shownPaths.has(data.path)) return null;
+    shownPaths.add(data.path);
     const card = document.createElement('div');
     card.className = 'card';
     card.dataset.hash = data.hash || '';
@@ -121,34 +126,65 @@ function checkUploaded(hash) {
     return false;
 }
 
+function renderStatus(data) {
+    totalExpected = data.total || 0;
+    received = data.completed || 0;
+    (data.images || []).forEach(createCard);
+    if (data.status === 'running') {
+        loading.style.display = 'flex';
+        loadingText.textContent = `Generated ${received}/${totalExpected}...`;
+        document.getElementById('btnGenerate').disabled = true;
+        return;
+    }
+    loading.style.display = 'none';
+    document.getElementById('btnGenerate').disabled = false;
+    if (data.status === 'complete') {
+        if (lastNotifiedStatus !== 'complete') {
+            showToast(`Selesai: ${received} gambar generated`);
+            lastNotifiedStatus = 'complete';
+        }
+        stopPolling();
+    }
+    if (data.status === 'error') {
+        if (lastNotifiedStatus !== 'error') {
+            showToast('Error: ' + (data.error || 'Generate gagal'), 'error');
+            lastNotifiedStatus = 'error';
+        }
+        stopPolling();
+    }
+}
+
+async function pollStatus() {
+    try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        renderStatus(data);
+    } catch (e) {
+        loadingText.textContent = 'Menunggu status generate...';
+    }
+}
+
+function startPolling() {
+    stopPolling();
+    pollStatus();
+    pollTimer = setInterval(pollStatus, 1000);
+}
+
+function stopPolling() {
+    if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+    }
+}
+
 async function connectSSE() {
     if (eventSource) eventSource.close();
     eventSource = new EventSource('/api/stream');
-    eventSource.onmessage = (e) => {};
-    eventSource.addEventListener('start', (e) => {
-        const d = JSON.parse(e.data);
-        totalExpected = d.total;
-        received = 0;
-        loading.style.display = 'flex';
-        loadingText.textContent = `Generate ${d.num_prompts} prompt dari file × ${d.batch_per_prompt} batch = ${d.total} gambar...`;
-        document.getElementById('btnGenerate').disabled = true;
-    });
     eventSource.addEventListener('image', (e) => {
-        const d = JSON.parse(e.data);
-        received++;
-        loadingText.textContent = `Generated ${received}/${totalExpected}...`;
-        createCard(d);
+        createCard(JSON.parse(e.data));
     });
-    eventSource.addEventListener('complete', (e) => {
-        loading.style.display = 'none';
-        document.getElementById('btnGenerate').disabled = false;
-        showToast(`Selesai: ${received} gambar generated`);
-    });
-    eventSource.addEventListener('error', (e) => {
-        loading.style.display = 'none';
-        document.getElementById('btnGenerate').disabled = false;
-        showToast('Error: ' + JSON.parse(e.data).message, 'error');
-    });
+    eventSource.addEventListener('complete', () => pollStatus());
+    eventSource.addEventListener('job-error', () => pollStatus());
 }
 
 document.getElementById('promptFile').onchange = async () => {
@@ -179,8 +215,12 @@ document.getElementById('btnGenerate').onclick = async () => {
     }
     gallery.innerHTML = '';
     selectedHashes.clear();
+    shownPaths.clear();
+    lastNotifiedStatus = null;
     updateUI();
-    connectSSE();
+    loading.style.display = 'flex';
+    loadingText.textContent = 'Mengirim job ke ComfyUI...';
+    document.getElementById('btnGenerate').disabled = true;
     const form = new FormData();
     form.append('file', file);
     form.append('batch_per_prompt', document.getElementById('batchPerPrompt').value);
@@ -190,7 +230,9 @@ document.getElementById('btnGenerate').onclick = async () => {
         loading.style.display = 'none';
         document.getElementById('btnGenerate').disabled = false;
         showToast('Error: ' + (data.message || 'Generate gagal'), 'error');
+        return;
     }
+    startPolling();
 };
 
 document.getElementById('btnUpload').onclick = async () => {
@@ -229,6 +271,7 @@ document.getElementById('btnUpload').onclick = async () => {
 
 // Init
 connectSSE();
+pollStatus();
 </script>
 </body>
 </html>

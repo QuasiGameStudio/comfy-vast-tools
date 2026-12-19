@@ -3,21 +3,22 @@ import json
 import os
 import random
 from pathlib import Path
-from typing import List
+from typing import Dict, List
 
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from comfy_client import COMFY_OUTPUT_DIR, comfy_client
+from comfy_client import COMFY_OUTPUT_DIR, COMFY_TEMP_DIR, comfy_client
 from prompt_loader import load_prompts_from_bytes
 
 APP_PORT = int(os.getenv("APP_PORT", "17888"))
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 COMFY_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+COMFY_TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI()
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -25,6 +26,13 @@ app.mount("/outputs", StaticFiles(directory=str(COMFY_OUTPUT_DIR)), name="output
 templates = Jinja2Templates(directory=str(STATIC_DIR))
 
 sse_clients: List[asyncio.Queue] = []
+job_state: Dict = {
+    "status": "idle",
+    "total": 0,
+    "completed": 0,
+    "images": [],
+    "error": None,
+}
 
 
 async def sse_event(event: str, data: dict):
@@ -32,9 +40,44 @@ async def sse_event(event: str, data: dict):
         await q.put(f"event: {event}\ndata: {json.dumps(data)}\n\n")
 
 
+def public_image_url(img_path: Path) -> str:
+    resolved = img_path.resolve()
+    for prefix, base in (("output", COMFY_OUTPUT_DIR), ("temp", COMFY_TEMP_DIR)):
+        try:
+            rel = resolved.relative_to(base.resolve())
+            return f"/api/image/{prefix}/{rel.as_posix()}"
+        except ValueError:
+            continue
+    return f"/api/image/output/{img_path.name}"
+
+
+def resolve_image_file(kind: str, file_path: str) -> Path:
+    base = COMFY_TEMP_DIR if kind == "temp" else COMFY_OUTPUT_DIR
+    candidate = (base / file_path).resolve()
+    if not str(candidate).startswith(str(base.resolve())):
+        raise FileNotFoundError(file_path)
+    if not candidate.is_file():
+        raise FileNotFoundError(file_path)
+    return candidate
+
+
 @app.get("/api/health")
 async def api_health():
     return {"status": "ok", "port": APP_PORT}
+
+
+@app.get("/api/status")
+async def api_status():
+    return JSONResponse(job_state)
+
+
+@app.get("/api/image/{kind}/{file_path:path}")
+async def api_image(kind: str, file_path: str):
+    try:
+        path = resolve_image_file(kind, file_path)
+    except FileNotFoundError:
+        return JSONResponse({"status": "error", "message": "image not found"}, status_code=404)
+    return FileResponse(path)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -64,6 +107,9 @@ async def api_generate(
     file: UploadFile = File(...),
     batch_per_prompt: int = Form(1),
 ):
+    if job_state["status"] == "running":
+        return JSONResponse({"status": "error", "message": "Generate masih berjalan"}, status_code=409)
+
     content = await file.read()
     try:
         prompts = load_prompts_from_bytes(file.filename or "", content)
@@ -72,6 +118,16 @@ async def api_generate(
 
     batch_per_prompt = max(1, batch_per_prompt)
     total = len(prompts) * batch_per_prompt
+    job_state.update(
+        {
+            "status": "running",
+            "total": total,
+            "completed": 0,
+            "images": [],
+            "error": None,
+        }
+    )
+    print(f"[generate] start file={file.filename} prompts={len(prompts)} total={total}", flush=True)
     await sse_event(
         "start",
         {
@@ -87,7 +143,6 @@ async def api_generate(
 
 async def run_generation(prompts: List[dict], batch_per_prompt: int):
     try:
-        completed = 0
         total = len(prompts) * batch_per_prompt
 
         for prompt_data in prompts:
@@ -95,24 +150,29 @@ async def run_generation(prompts: List[dict], batch_per_prompt: int):
                 job = dict(prompt_data)
                 if int(job.get("seed", -1)) < 0:
                     job["seed"] = random.randint(1, 2**32 - 1)
+                print(f"[generate] queue seed={job['seed']}", flush=True)
                 images = await comfy_client.generate(job)
                 for img_path in images:
-                    completed += 1
-                    rel_path = img_path.resolve().relative_to(COMFY_OUTPUT_DIR.resolve())
-                    await sse_event(
-                        "image",
-                        {
-                            "index": completed,
-                            "total": total,
-                            "path": f"/outputs/{rel_path.as_posix()}",
-                            "prompt": job["prompt"][:100] + "...",
-                            "hash": None,
-                        },
-                    )
+                    item = {
+                        "index": job_state["completed"] + 1,
+                        "total": total,
+                        "path": public_image_url(img_path),
+                        "prompt": job["prompt"][:100] + "...",
+                        "hash": img_path.name,
+                    }
+                    job_state["images"].append(item)
+                    job_state["completed"] = item["index"]
+                    print(f"[generate] image {item['index']}/{total} {item['path']}", flush=True)
+                    await sse_event("image", item)
 
-        await sse_event("complete", {"total": completed})
+        job_state["status"] = "complete"
+        print(f"[generate] complete {job_state['completed']}", flush=True)
+        await sse_event("complete", {"total": job_state["completed"]})
     except Exception as e:
-        await sse_event("error", {"message": str(e)})
+        job_state["status"] = "error"
+        job_state["error"] = str(e)
+        print(f"[generate] error {e}", flush=True)
+        await sse_event("job-error", {"message": str(e)})
 
 
 @app.get("/api/stream")
@@ -125,8 +185,11 @@ async def sse_stream(request: Request):
             while True:
                 if await request.is_disconnected():
                     break
-                data = await queue.get()
-                yield data
+                try:
+                    data = await asyncio.wait_for(queue.get(), timeout=15)
+                    yield data
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
         finally:
             if queue in sse_clients:
                 sse_clients.remove(queue)

@@ -8,6 +8,7 @@ import httpx
 
 COMFY_URL = os.getenv("COMFY_URL", "http://localhost:18188")
 COMFY_OUTPUT_DIR = Path(os.getenv("COMFY_OUTPUT_DIR", "/workspace/ComfyUI/output"))
+COMFY_TEMP_DIR = Path(os.getenv("COMFY_TEMP_DIR", "/workspace/ComfyUI/temp"))
 CLIENT_ID = str(uuid.uuid4())
 POLL_TIMEOUT_SECONDS = float(os.getenv("COMFY_POLL_TIMEOUT", "600"))
 
@@ -122,7 +123,8 @@ class ComfyClient:
             for img in node_out.get("images", []):
                 subfolder = img.get("subfolder", "")
                 filename = img["filename"]
-                images.append(COMFY_OUTPUT_DIR / subfolder / filename)
+                base = COMFY_TEMP_DIR if img.get("type") == "temp" else COMFY_OUTPUT_DIR
+                images.append(base / subfolder / filename)
         return images
 
     async def generate(self, prompt_data: Dict) -> List[Path]:

@@ -1,10 +1,17 @@
+import gc
+import os
 import random
 from typing import List, Dict
 from llama_cpp import Llama
 from pathlib import Path
 
-# Path ke model GGUF (relative to project root)
-MODEL_PATH = Path(__file__).parent.parent.parent / "models" / "Qwen2.5-14B-Instruct-Q4_K_M.gguf"
+# Path ke model GGUF. Production Vast menyimpan file ini di /workspace/models.
+MODEL_PATH = Path(
+    os.getenv(
+        "LLM_MODEL_PATH",
+        "/workspace/models/Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+    )
+)
 
 # System prompt untuk generate wallpaper prompt
 SYSTEM_PROMPT = """Anda adalah prompt engineer untuk ComfyUI Qwen-Image-2.1 (text-to-image).
@@ -23,7 +30,7 @@ ATURAN WAJIB:
 
 OUTPUT FORMAT (JSON array):
 [
-  {"prompt": "...", "negative_prompt": "...", "width": 1024, "height": 1792, "steps": 25, "cfg": 2.5, "sampler": "euler", "scheduler": "simple", "seed": -1},
+  {"prompt": "...", "negative_prompt": "...", "width": 1024, "height": 1792, "steps": 25, "cfg": 1.0, "sampler": "euler", "scheduler": "simple", "seed": -1},
   ...
 ]"""
 
@@ -39,15 +46,31 @@ def get_llm() -> Llama:
         if not MODEL_PATH.exists():
             raise FileNotFoundError(f"LLM model not found: {MODEL_PATH}. Run download_llm.sh first.")
         print(f"Loading LLM from {MODEL_PATH}...")
-        # n_gpu_layers=-1 = offload all to GPU (butuh VRAM ~10GB), 0 = CPU only
+        n_gpu_layers = int(os.getenv("LLM_N_GPU_LAYERS", "-1"))
         _llm = Llama(
             model_path=str(MODEL_PATH),
             n_ctx=4096,
-            n_gpu_layers=-1,  # ganti 0 kalau VRAM tidak cukup
+            n_gpu_layers=n_gpu_layers,
             n_threads=8,
             verbose=False
         )
     return _llm
+
+
+def unload_llm() -> None:
+    """Release LLM VRAM before ComfyUI starts sampling."""
+    global _llm
+    if _llm is None:
+        return
+    del _llm
+    _llm = None
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 def generate_prompts(count: int) -> List[Dict]:
     """Generate `count` prompts menggunakan LLM"""
@@ -88,8 +111,8 @@ def generate_prompts(count: int) -> List[Dict]:
             "negative_prompt": p.get("negative_prompt", NEGATIVE_PROMPT),
             "width": p.get("width", 1024),
             "height": p.get("height", 1792),
-            "steps": p.get("steps", 25),
-            "cfg": p.get("cfg", 2.5),
+                "steps": p.get("steps", 25),
+                "cfg": p.get("cfg", 1.0),
             "sampler": p.get("sampler", "euler"),
             "scheduler": p.get("scheduler", "simple"),
             "seed": p.get("seed", random.randint(1, 2**32 - 1))
@@ -146,7 +169,7 @@ def generate_prompts_mock(count: int) -> List[Dict]:
             "width": 1024,
             "height": 1792,
             "steps": 25,
-            "cfg": 2.5,
+            "cfg": 1.0,
             "sampler": "euler",
             "scheduler": "simple",
             "seed": random.randint(1, 2**32 - 1)

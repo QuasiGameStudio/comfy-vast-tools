@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+venv_comfy/
+tools/venv_comfy/
+tools/ComfyUI/
+models/
+*.gguf
+*.gguf.part
+uploads/
+.env
+.DS_Store

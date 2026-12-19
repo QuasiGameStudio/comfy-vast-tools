@@ -75,6 +75,10 @@ Contoh: [`tools/app/sample_prompts.csv`](tools/app/sample_prompts.csv)
 
 Upload file itu di UI app, lalu klik Generate.
 
+Saat generate berjalan, tombol **Stop** menghentikan job yang sedang jalan dan mengosongkan queue ComfyUI. Gambar yang sudah selesai tetap tampil.
+
+Klik foto di gallery untuk preview penuh. **Download All** mengunduh semua hasil generate sebagai file ZIP.
+
 ## Log
 
 Kalau boot gagal, cek:

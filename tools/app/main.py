@@ -1,7 +1,10 @@
 import asyncio
+import io
 import json
 import os
 import random
+import zipfile
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List
 
@@ -11,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from comfy_client import COMFY_OUTPUT_DIR, COMFY_TEMP_DIR, comfy_client
+from comfy_client import COMFY_OUTPUT_DIR, COMFY_TEMP_DIR, GenerationCancelled, comfy_client
 from prompt_loader import load_prompts_from_bytes
 
 APP_PORT = int(os.getenv("APP_PORT", "17888"))
@@ -32,7 +35,12 @@ job_state: Dict = {
     "completed": 0,
     "images": [],
     "error": None,
+    "cancel_requested": False,
 }
+
+
+def is_cancel_requested() -> bool:
+    return bool(job_state.get("cancel_requested"))
 
 
 async def sse_event(event: str, data: dict):
@@ -59,6 +67,16 @@ def resolve_image_file(kind: str, file_path: str) -> Path:
     if not candidate.is_file():
         raise FileNotFoundError(file_path)
     return candidate
+
+
+def image_file_from_public_url(url: str) -> Path:
+    prefix = "/api/image/"
+    if not url.startswith(prefix):
+        raise FileNotFoundError(url)
+    kind, _, file_path = url[len(prefix) :].partition("/")
+    if not kind or not file_path:
+        raise FileNotFoundError(url)
+    return resolve_image_file(kind, file_path)
 
 
 @app.get("/api/health")
@@ -125,6 +143,7 @@ async def api_generate(
             "completed": 0,
             "images": [],
             "error": None,
+            "cancel_requested": False,
         }
     )
     print(f"[generate] start file={file.filename} prompts={len(prompts)} total={total}", flush=True)
@@ -141,17 +160,64 @@ async def api_generate(
     return JSONResponse({"status": "started", "total": total, "num_prompts": len(prompts)})
 
 
+@app.post("/api/cancel")
+async def api_cancel():
+    if job_state["status"] != "running":
+        return JSONResponse({"status": "error", "message": "Tidak ada generate yang berjalan"}, status_code=409)
+    job_state["cancel_requested"] = True
+    print("[generate] cancel requested", flush=True)
+    await comfy_client.cancel_all()
+    await sse_event("cancelling", {"completed": job_state["completed"], "total": job_state["total"]})
+    return JSONResponse({"status": "cancelling", "completed": job_state["completed"]})
+
+
+@app.get("/api/download-all")
+async def api_download_all():
+    images = job_state.get("images") or []
+    if not images:
+        return JSONResponse({"status": "error", "message": "Belum ada gambar untuk diunduh"}, status_code=404)
+
+    buffer = io.BytesIO()
+    used_names = set()
+    added = 0
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for index, item in enumerate(images, start=1):
+            try:
+                path = image_file_from_public_url(item.get("path", ""))
+            except FileNotFoundError:
+                continue
+            name = path.name
+            if name in used_names:
+                name = f"{index:03d}_{name}"
+            used_names.add(name)
+            archive.write(path, arcname=name)
+            added += 1
+
+    if added == 0:
+        return JSONResponse({"status": "error", "message": "File gambar tidak ditemukan"}, status_code=404)
+
+    buffer.seek(0)
+    filename = f"wallpapers-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+    return StreamingResponse(
+        buffer,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 async def run_generation(prompts: List[dict], batch_per_prompt: int):
     try:
         total = len(prompts) * batch_per_prompt
 
         for prompt_data in prompts:
             for _batch in range(batch_per_prompt):
+                if is_cancel_requested():
+                    raise GenerationCancelled()
                 job = dict(prompt_data)
                 if int(job.get("seed", -1)) < 0:
                     job["seed"] = random.randint(1, 2**32 - 1)
                 print(f"[generate] queue seed={job['seed']}", flush=True)
-                images = await comfy_client.generate(job)
+                images = await comfy_client.generate(job, should_cancel=is_cancel_requested)
                 for img_path in images:
                     item = {
                         "index": job_state["completed"] + 1,
@@ -168,11 +234,24 @@ async def run_generation(prompts: List[dict], batch_per_prompt: int):
         job_state["status"] = "complete"
         print(f"[generate] complete {job_state['completed']}", flush=True)
         await sse_event("complete", {"total": job_state["completed"]})
+    except GenerationCancelled:
+        job_state["status"] = "cancelled"
+        job_state["error"] = None
+        print(f"[generate] cancelled after {job_state['completed']}", flush=True)
+        await sse_event("cancelled", {"total": job_state["completed"]})
     except Exception as e:
-        job_state["status"] = "error"
-        job_state["error"] = str(e)
-        print(f"[generate] error {e}", flush=True)
-        await sse_event("job-error", {"message": str(e)})
+        if is_cancel_requested():
+            job_state["status"] = "cancelled"
+            job_state["error"] = None
+            print(f"[generate] cancelled after {job_state['completed']}: {e}", flush=True)
+            await sse_event("cancelled", {"total": job_state["completed"]})
+        else:
+            job_state["status"] = "error"
+            job_state["error"] = str(e)
+            print(f"[generate] error {e}", flush=True)
+            await sse_event("job-error", {"message": str(e)})
+    finally:
+        job_state["cancel_requested"] = False
 
 
 @app.get("/api/stream")

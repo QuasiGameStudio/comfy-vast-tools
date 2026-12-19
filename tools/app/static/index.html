@@ -19,13 +19,15 @@ input[type=file]{max-width:240px;color:var(--muted);font-size:0.8rem}
 button{padding:0.6rem 1.2rem;background:var(--accent);color:#000;border:none;border-radius:6px;font-weight:600;cursor:pointer;transition:opacity .2s}
 button:hover{opacity:.85} button:disabled{opacity:.4;cursor:not-allowed}
 button.secondary{background:#2a2a2a;color:var(--fg)}
+button.danger{background:#f87171;color:#000}
 main{flex:1;padding:1.5rem;overflow-y:auto}
 .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:1rem}
 .card{background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden;position:relative;display:flex;flex-direction:column;aspect-ratio:9/16}
 .card.selected{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
-.card img{width:100%;height:100%;object-fit:cover}
-.card .overlay{position:absolute;inset:0;background:rgba(0,0,0,.6);display:flex;flex-direction:column;justify-content:space-between;padding:0.5rem;opacity:0;transition:opacity .2s}
+.card img{width:100%;height:100%;object-fit:cover;cursor:zoom-in}
+.card .overlay{position:absolute;inset:0;background:rgba(0,0,0,.6);display:flex;flex-direction:column;justify-content:space-between;padding:0.5rem;opacity:0;transition:opacity .2s;pointer-events:none}
 .card:hover .overlay{opacity:1}
+.card .checkbox,.card .overlay .badge,.card .prompt-text{pointer-events:auto}
 .badge{font-size:0.7rem;padding:0.2rem 0.5rem;border-radius:4px;background:var(--accent);color:#000;font-weight:600}
 .badge.uploaded{background:#4ade80}
 .prompt-text{font-size:0.7rem;color:#ccc;line-height:1.3;max-height:40px;overflow:hidden}
@@ -34,9 +36,12 @@ main{flex:1;padding:1.5rem;overflow-y:auto}
 .toast.show{transform:translateY(0);opacity:1}
 .toast.success{border-left:4px solid #4ade80}
 .toast.error{border-left:4px solid #f87171}
-.modal{position:fixed;inset:0;background:rgba(0,0,0,.95);display:flex;align-items:center;justify-content:center;z-index:200;opacity:0;pointer-events:none;transition:opacity .2s}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.95);display:flex;align-items:center;justify-content:center;z-index:200;opacity:0;pointer-events:none;transition:opacity .2s;padding:1.5rem}
 .modal.show{opacity:1;pointer-events:auto}
-.modal img{max-width:90vw;max-height:90vh;object-fit:contain}
+.modal-content{display:flex;flex-direction:column;align-items:center;gap:0.75rem;max-width:96vw;max-height:96vh}
+.modal img{max-width:92vw;max-height:82vh;object-fit:contain;border-radius:8px;box-shadow:0 8px 40px rgba(0,0,0,.6);cursor:zoom-out}
+.modal-caption{max-width:80vw;color:#ccc;font-size:0.85rem;text-align:center;line-height:1.4}
+.modal-close{position:absolute;top:1rem;right:1rem;background:#2a2a2a;color:var(--fg);padding:0.45rem 0.8rem}
 .loading{display:flex;align-items:center;gap:0.5rem;color:var(--muted);font-size:0.875rem}
 .spinner{width:18px;height:18px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -50,6 +55,8 @@ main{flex:1;padding:1.5rem;overflow-y:auto}
 <label>Batch/Prompt <input type="number" id="batchPerPrompt" value="1" min="1" max="10"></label>
 <span id="fileMeta" class="file-meta">Belum ada file</span>
 <button id="btnGenerate">Generate</button>
+<button id="btnStop" class="danger" disabled>Stop</button>
+<button id="btnDownloadAll" class="secondary" disabled>Download All</button>
 <button id="btnUpload" class="secondary" disabled>Upload Terpilih</button>
 </div>
 </header>
@@ -58,12 +65,22 @@ main{flex:1;padding:1.5rem;overflow-y:auto}
 <div id="loading" class="loading" style="display:none"><div class="spinner"></div><span id="loadingText">Menyiapkan...</span></div>
 </main>
 <div id="toast" class="toast"></div>
-<div id="modal" class="modal" onclick="this.classList.remove('show')"><img id="modalImg"></div>
+<div id="modal" class="modal">
+<button id="modalClose" class="modal-close" type="button">Tutup</button>
+<div class="modal-content">
+<img id="modalImg" alt="Preview wallpaper">
+<p id="modalCaption" class="modal-caption"></p>
+</div>
+</div>
 <script>
 const gallery = document.getElementById('gallery');
 const toast = document.getElementById('toast');
 const modal = document.getElementById('modal');
 const modalImg = document.getElementById('modalImg');
+const modalCaption = document.getElementById('modalCaption');
+const btnGenerate = document.getElementById('btnGenerate');
+const btnStop = document.getElementById('btnStop');
+const btnDownloadAll = document.getElementById('btnDownloadAll');
 const loading = document.getElementById('loading');
 const loadingText = document.getElementById('loadingText');
 let selectedHashes = new Set();
@@ -82,6 +99,19 @@ function showToast(msg, type='success') {
 
 function updateUI() {
     document.getElementById('btnUpload').disabled = selectedHashes.size === 0;
+    btnDownloadAll.disabled = gallery.children.length === 0;
+}
+
+function openPreview(path, prompt) {
+    modalImg.src = path;
+    modalCaption.textContent = prompt || '';
+    modal.classList.add('show');
+}
+
+function closePreview() {
+    modal.classList.remove('show');
+    modalImg.src = '';
+    modalCaption.textContent = '';
 }
 
 function createCard(data) {
@@ -94,7 +124,15 @@ function createCard(data) {
     const img = document.createElement('img');
     img.src = data.path;
     img.loading = 'lazy';
-    img.onclick = () => { modalImg.src = data.path; modal.classList.add('show'); };
+    img.alt = data.prompt || 'Wallpaper';
+    img.onclick = (e) => {
+        e.stopPropagation();
+        openPreview(data.path, data.prompt);
+    };
+    card.onclick = (e) => {
+        if (e.target.closest('.checkbox')) return;
+        openPreview(data.path, data.prompt);
+    };
     
     const overlay = document.createElement('div');
     overlay.className = 'overlay';
@@ -118,6 +156,7 @@ function createCard(data) {
     
     card.append(img, overlay);
     gallery.appendChild(card);
+    updateUI();
     return card;
 }
 
@@ -132,16 +171,29 @@ function renderStatus(data) {
     (data.images || []).forEach(createCard);
     if (data.status === 'running') {
         loading.style.display = 'flex';
-        loadingText.textContent = `Generated ${received}/${totalExpected}...`;
-        document.getElementById('btnGenerate').disabled = true;
+        loadingText.textContent = data.cancel_requested
+            ? `Menghentikan queue... ${received}/${totalExpected}`
+            : `Generated ${received}/${totalExpected}...`;
+        btnGenerate.disabled = true;
+        btnStop.disabled = !!data.cancel_requested;
+        updateUI();
         return;
     }
     loading.style.display = 'none';
-    document.getElementById('btnGenerate').disabled = false;
+    btnGenerate.disabled = false;
+    btnStop.disabled = true;
+    updateUI();
     if (data.status === 'complete') {
         if (lastNotifiedStatus !== 'complete') {
             showToast(`Selesai: ${received} gambar generated`);
             lastNotifiedStatus = 'complete';
+        }
+        stopPolling();
+    }
+    if (data.status === 'cancelled') {
+        if (lastNotifiedStatus !== 'cancelled') {
+            showToast(`Dihentikan: ${received} gambar generated`);
+            lastNotifiedStatus = 'cancelled';
         }
         stopPolling();
     }
@@ -184,6 +236,8 @@ async function connectSSE() {
         createCard(JSON.parse(e.data));
     });
     eventSource.addEventListener('complete', () => pollStatus());
+    eventSource.addEventListener('cancelled', () => pollStatus());
+    eventSource.addEventListener('cancelling', () => pollStatus());
     eventSource.addEventListener('job-error', () => pollStatus());
 }
 
@@ -220,7 +274,9 @@ document.getElementById('btnGenerate').onclick = async () => {
     updateUI();
     loading.style.display = 'flex';
     loadingText.textContent = 'Mengirim job ke ComfyUI...';
-    document.getElementById('btnGenerate').disabled = true;
+    btnGenerate.disabled = true;
+    btnStop.disabled = false;
+    updateUI();
     const form = new FormData();
     form.append('file', file);
     form.append('batch_per_prompt', document.getElementById('batchPerPrompt').value);
@@ -228,12 +284,47 @@ document.getElementById('btnGenerate').onclick = async () => {
     const data = await res.json();
     if (!res.ok) {
         loading.style.display = 'none';
-        document.getElementById('btnGenerate').disabled = false;
+        btnGenerate.disabled = false;
+        btnStop.disabled = true;
         showToast('Error: ' + (data.message || 'Generate gagal'), 'error');
         return;
     }
     startPolling();
 };
+
+btnStop.onclick = async () => {
+    btnStop.disabled = true;
+    loading.style.display = 'flex';
+    loadingText.textContent = 'Menghentikan semua queue...';
+    try {
+        const res = await fetch('/api/cancel', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Gagal stop');
+        startPolling();
+    } catch (e) {
+        btnStop.disabled = false;
+        showToast('Stop gagal: ' + e.message, 'error');
+    }
+};
+
+btnDownloadAll.onclick = () => {
+    if (!gallery.children.length) {
+        showToast('Belum ada gambar untuk diunduh', 'error');
+        return;
+    }
+    window.location.href = '/api/download-all';
+};
+
+modal.addEventListener('click', (e) => {
+    if (e.target === modal || e.target === modalImg) closePreview();
+});
+document.getElementById('modalClose').onclick = (e) => {
+    e.stopPropagation();
+    closePreview();
+};
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closePreview();
+});
 
 document.getElementById('btnUpload').onclick = async () => {
     const hashes = Array.from(selectedHashes);

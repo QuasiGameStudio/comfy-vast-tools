@@ -2,7 +2,7 @@ import asyncio
 import os
 import uuid
 from pathlib import Path
-from typing import Dict, List
+from typing import Callable, Dict, List, Optional
 
 import httpx
 
@@ -11,6 +11,10 @@ COMFY_OUTPUT_DIR = Path(os.getenv("COMFY_OUTPUT_DIR", "/workspace/ComfyUI/output
 COMFY_TEMP_DIR = Path(os.getenv("COMFY_TEMP_DIR", "/workspace/ComfyUI/temp"))
 CLIENT_ID = str(uuid.uuid4())
 POLL_TIMEOUT_SECONDS = float(os.getenv("COMFY_POLL_TIMEOUT", "600"))
+
+
+class GenerationCancelled(Exception):
+    """Raised when the current generate job is stopped by the user."""
 
 
 def build_qwen_t2i_workflow(prompt_data: Dict) -> Dict:
@@ -99,9 +103,33 @@ class ComfyClient:
             raise RuntimeError(f"ComfyUI rejected prompt: {data}")
         return data["prompt_id"]
 
-    async def poll_history(self, prompt_id: str, interval: float = 1.0) -> Dict:
+    async def interrupt(self) -> None:
+        try:
+            await self.client.post(f"{self.base_url}/interrupt")
+        except Exception as exc:
+            print(f"[comfy] interrupt failed: {exc}", flush=True)
+
+    async def clear_queue(self) -> None:
+        try:
+            await self.client.post(f"{self.base_url}/queue", json={"clear": True})
+        except Exception as exc:
+            print(f"[comfy] clear queue failed: {exc}", flush=True)
+
+    async def cancel_all(self) -> None:
+        await self.interrupt()
+        await self.clear_queue()
+
+    async def poll_history(
+        self,
+        prompt_id: str,
+        interval: float = 1.0,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> Dict:
         elapsed = 0.0
         while elapsed <= POLL_TIMEOUT_SECONDS:
+            if should_cancel and should_cancel():
+                await self.cancel_all()
+                raise GenerationCancelled()
             resp = await self.client.get(f"{self.base_url}/history/{prompt_id}")
             resp.raise_for_status()
             data = resp.json()
@@ -109,12 +137,16 @@ class ComfyClient:
                 history = data[prompt_id]
                 status = history.get("status", {})
                 if status.get("status_str") == "error":
+                    if should_cancel and should_cancel():
+                        raise GenerationCancelled()
                     messages = status.get("messages") or history
                     raise RuntimeError(f"ComfyUI job failed: {messages}")
                 if history.get("outputs"):
                     return history
             await asyncio.sleep(interval)
             elapsed += interval
+        if should_cancel and should_cancel():
+            raise GenerationCancelled()
         raise TimeoutError(f"ComfyUI job {prompt_id} timed out after {POLL_TIMEOUT_SECONDS}s")
 
     async def get_output_images(self, history: Dict) -> List[Path]:
@@ -127,10 +159,19 @@ class ComfyClient:
                 images.append(base / subfolder / filename)
         return images
 
-    async def generate(self, prompt_data: Dict) -> List[Path]:
+    async def generate(
+        self,
+        prompt_data: Dict,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> List[Path]:
+        if should_cancel and should_cancel():
+            raise GenerationCancelled()
         workflow = build_qwen_t2i_workflow(prompt_data)
         prompt_id = await self.queue_prompt(workflow)
-        history = await self.poll_history(prompt_id)
+        if should_cancel and should_cancel():
+            await self.cancel_all()
+            raise GenerationCancelled()
+        history = await self.poll_history(prompt_id, should_cancel=should_cancel)
         images = await self.get_output_images(history)
         if not images:
             raise RuntimeError(f"ComfyUI job {prompt_id} finished without images")

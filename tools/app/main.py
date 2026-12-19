@@ -6,13 +6,13 @@ from pathlib import Path
 from typing import List
 
 import uvicorn
-from fastapi import BackgroundTasks, FastAPI, Form, Request
+from fastapi import BackgroundTasks, FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from comfy_client import COMFY_OUTPUT_DIR, comfy_client
-from prompt_generator import generate_prompts_main, unload_llm
+from prompt_loader import load_prompts_from_bytes
 
 APP_PORT = int(os.getenv("APP_PORT", "17888"))
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -42,35 +42,60 @@ async def index(request: Request):
     return templates.TemplateResponse("index.html", {"request": request})
 
 
+@app.post("/api/preview")
+async def api_preview(file: UploadFile = File(...)):
+    content = await file.read()
+    try:
+        prompts = load_prompts_from_bytes(file.filename or "", content)
+    except Exception as exc:
+        return JSONResponse({"status": "error", "message": str(exc)}, status_code=400)
+    return JSONResponse(
+        {
+            "filename": file.filename,
+            "count": len(prompts),
+            "prompts": [item["prompt"][:120] for item in prompts[:8]],
+        }
+    )
+
+
 @app.post("/api/generate")
 async def api_generate(
     background_tasks: BackgroundTasks,
-    num_prompts: int = Form(3),
-    batch_per_prompt: int = Form(2),
+    file: UploadFile = File(...),
+    batch_per_prompt: int = Form(1),
 ):
-    total = num_prompts * batch_per_prompt
+    content = await file.read()
+    try:
+        prompts = load_prompts_from_bytes(file.filename or "", content)
+    except Exception as exc:
+        return JSONResponse({"status": "error", "message": str(exc)}, status_code=400)
+
+    batch_per_prompt = max(1, batch_per_prompt)
+    total = len(prompts) * batch_per_prompt
     await sse_event(
         "start",
         {
             "total": total,
-            "num_prompts": num_prompts,
+            "num_prompts": len(prompts),
             "batch_per_prompt": batch_per_prompt,
+            "filename": file.filename,
         },
     )
-    background_tasks.add_task(run_generation, num_prompts, batch_per_prompt)
-    return JSONResponse({"status": "started", "total": total})
+    background_tasks.add_task(run_generation, prompts, batch_per_prompt)
+    return JSONResponse({"status": "started", "total": total, "num_prompts": len(prompts)})
 
 
-async def run_generation(num_prompts: int, batch_per_prompt: int):
+async def run_generation(prompts: List[dict], batch_per_prompt: int):
     try:
-        prompts = await asyncio.to_thread(generate_prompts_main, num_prompts)
-        unload_llm()
         completed = 0
+        total = len(prompts) * batch_per_prompt
 
         for prompt_data in prompts:
             for _batch in range(batch_per_prompt):
-                prompt_data["seed"] = random.randint(1, 2**32 - 1)
-                images = await comfy_client.generate(prompt_data)
+                job = dict(prompt_data)
+                if int(job.get("seed", -1)) < 0:
+                    job["seed"] = random.randint(1, 2**32 - 1)
+                images = await comfy_client.generate(job)
                 for img_path in images:
                     completed += 1
                     rel_path = img_path.resolve().relative_to(COMFY_OUTPUT_DIR.resolve())
@@ -78,9 +103,9 @@ async def run_generation(num_prompts: int, batch_per_prompt: int):
                         "image",
                         {
                             "index": completed,
-                            "total": num_prompts * batch_per_prompt,
+                            "total": total,
                             "path": f"/outputs/{rel_path.as_posix()}",
-                            "prompt": prompt_data["prompt"][:100] + "...",
+                            "prompt": job["prompt"][:100] + "...",
                             "hash": None,
                         },
                     )

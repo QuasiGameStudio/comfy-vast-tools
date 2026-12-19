@@ -1,0 +1,3 @@
+prompt,negative_prompt,width,height,steps,cfg,sampler,scheduler,seed
+"Masterpiece, ultra-realistic photo of Indonesian woman, wearing casual street oversized denim jacket, 9:16 portrait, natural lighting","low quality, blur, deformed, ugly, bad anatomy, extra limbs, text, watermark",1024,1792,25,1.0,euler,simple,-1
+"Masterpiece, ultra-realistic photo of Indonesian woman, hotel robe silk cream, sitting on bed edge, cinematic lighting, 9:16 portrait","low quality, blur, deformed, ugly, bad anatomy, extra limbs, text, watermark",1024,1792,25,1.0,euler,simple,-1

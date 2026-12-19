@@ -1,6 +1,6 @@
 # comfy-vast-tools
 
-Wallpaper generator di atas image Vast.ai `vastai/comfy`. ComfyUI + Qwen Image 2.1 tetap dari template Vast. App FastAPI di repo ini membuat prompt, memanggil ComfyUI, lalu menampilkan hasilnya.
+Wallpaper generator di atas image Vast.ai `vastai/comfy`. ComfyUI + Qwen Image 2.1 tetap dari template Vast. App FastAPI di repo ini membaca prompt dari CSV/Excel, memanggil ComfyUI, lalu menampilkan hasilnya.
 
 ## Template Vast.ai
 
@@ -61,9 +61,19 @@ Jangan pakai on-start lama yang memanggil `/workspace/entrypoint.sh` dan start a
 - Provisioning workflow/model Qwen Image 2.1 tetap dijalankan
 - Tunggu ComfyUI sampai siap, termasuk saat download model
 - App tidak bentrok dengan Jupyter
-- LLM disimpan di `/workspace/models` dari `bartowski/Qwen2.5-14B-Instruct-GGUF`
+- Prompt dibaca dari file CSV/Excel, tidak di-generate LLM di app
 - Workflow Qwen dikirim ke ComfyUI dalam format API
 - Disk dicek saat boot; template harus 50 GB
+
+## Format file prompt
+
+Kolom wajib: `prompt`
+
+Kolom opsional: `negative_prompt`, `width`, `height`, `steps`, `cfg`, `sampler`, `scheduler`, `seed`
+
+Contoh: [`tools/app/sample_prompts.csv`](tools/app/sample_prompts.csv)
+
+Upload file itu di UI app, lalu klik Generate.
 
 ## Log
 

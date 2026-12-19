@@ -14,6 +14,8 @@ h1{font-size:1.25rem;font-weight:600}
 label{font-size:0.875rem;color:var(--muted);display:flex;align-items:center;gap:0.35rem}
 input[type=number]{width:70px;padding:0.5rem;background:var(--card);border:1px solid var(--border);border-radius:6px;color:var(--fg);outline:none}
 input[type=number]:focus{border-color:var(--accent)}
+input[type=file]{max-width:240px;color:var(--muted);font-size:0.8rem}
+.file-meta{font-size:0.8rem;color:var(--muted)}
 button{padding:0.6rem 1.2rem;background:var(--accent);color:#000;border:none;border-radius:6px;font-weight:600;cursor:pointer;transition:opacity .2s}
 button:hover{opacity:.85} button:disabled{opacity:.4;cursor:not-allowed}
 button.secondary{background:#2a2a2a;color:var(--fg)}
@@ -44,8 +46,9 @@ main{flex:1;padding:1.5rem;overflow-y:auto}
 <header>
 <h1>🖼️ Wallpaper Generator</h1>
 <div class="controls">
-<label>Jumlah Prompt <input type="number" id="numPrompts" value="3" min="1" max="20"></label>
-<label>Batch/Prompt <input type="number" id="batchPerPrompt" value="2" min="1" max="10"></label>
+<label>File prompt <input type="file" id="promptFile" accept=".csv,.xlsx,.xlsm"></label>
+<label>Batch/Prompt <input type="number" id="batchPerPrompt" value="1" min="1" max="10"></label>
+<span id="fileMeta" class="file-meta">Belum ada file</span>
 <button id="btnGenerate">Generate</button>
 <button id="btnUpload" class="secondary" disabled>Upload Terpilih</button>
 </div>
@@ -127,7 +130,7 @@ async function connectSSE() {
         totalExpected = d.total;
         received = 0;
         loading.style.display = 'flex';
-        loadingText.textContent = `Generate ${d.num_prompts} prompt × ${d.batch_per_prompt} batch = ${d.total} gambar...`;
+        loadingText.textContent = `Generate ${d.num_prompts} prompt dari file × ${d.batch_per_prompt} batch = ${d.total} gambar...`;
         document.getElementById('btnGenerate').disabled = true;
     });
     eventSource.addEventListener('image', (e) => {
@@ -148,18 +151,46 @@ async function connectSSE() {
     });
 }
 
+document.getElementById('promptFile').onchange = async () => {
+    const file = document.getElementById('promptFile').files[0];
+    const meta = document.getElementById('fileMeta');
+    if (!file) {
+        meta.textContent = 'Belum ada file';
+        return;
+    }
+    const form = new FormData();
+    form.append('file', file);
+    try {
+        const res = await fetch('/api/preview', { method: 'POST', body: form });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || data.message || 'File tidak valid');
+        meta.textContent = `${data.count} prompt dari ${file.name}`;
+    } catch (e) {
+        meta.textContent = 'File tidak valid';
+        showToast('Gagal baca file: ' + e.message, 'error');
+    }
+};
+
 document.getElementById('btnGenerate').onclick = async () => {
+    const file = document.getElementById('promptFile').files[0];
+    if (!file) {
+        showToast('Pilih file CSV/Excel dulu', 'error');
+        return;
+    }
     gallery.innerHTML = '';
     selectedHashes.clear();
     updateUI();
     connectSSE();
-    const num = document.getElementById('numPrompts').value;
-    const batch = document.getElementById('batchPerPrompt').value;
-    await fetch('/api/generate', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: `num_prompts=${num}&batch_per_prompt=${batch}`
-    });
+    const form = new FormData();
+    form.append('file', file);
+    form.append('batch_per_prompt', document.getElementById('batchPerPrompt').value);
+    const res = await fetch('/api/generate', { method: 'POST', body: form });
+    const data = await res.json();
+    if (!res.ok) {
+        loading.style.display = 'none';
+        document.getElementById('btnGenerate').disabled = false;
+        showToast('Error: ' + (data.message || 'Generate gagal'), 'error');
+    }
 };
 
 document.getElementById('btnUpload').onclick = async () => {

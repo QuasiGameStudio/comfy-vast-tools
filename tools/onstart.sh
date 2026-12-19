@@ -2,7 +2,7 @@
 # onstart.sh — Vast.ai + vastai/comfy:v0.37.0-cuda-12.9-py312
 # 1) provisioning Qwen Image 2.1
 # 2) entrypoint Vast
-# 3) clone app, download LLM, install deps
+# 3) clone app, install deps
 # 4) start wallpaper app di port internal 17888
 
 set -euo pipefail
@@ -88,9 +88,6 @@ fi
 TOOLS_DIR="$APP_REPO_DIR/tools"
 cd "$TOOLS_DIR"
 
-echo "=== [onstart] Installing LLM ==="
-bash scripts/download_llm.sh
-
 echo "=== [onstart] Installing app Python deps ==="
 bash scripts/install_deps.sh
 
@@ -99,7 +96,6 @@ cd "$TOOLS_DIR/app"
 export COMFY_URL
 export APP_PORT
 export COMFY_OUTPUT_DIR="${COMFY_OUTPUT_DIR:-$WORKSPACE/ComfyUI/output}"
-export LLM_MODEL_PATH="${LLM_MODEL_PATH:-$WORKSPACE/models/Qwen2.5-14B-Instruct-Q4_K_M.gguf}"
 mkdir -p "$COMFY_OUTPUT_DIR"
 
 python main.py &

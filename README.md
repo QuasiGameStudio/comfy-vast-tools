@@ -61,7 +61,7 @@ Jangan pakai on-start lama yang memanggil `/workspace/entrypoint.sh` dan start a
 - Provisioning workflow/model Qwen Image 2.1 tetap dijalankan
 - Tunggu ComfyUI sampai siap, termasuk saat download model
 - App tidak bentrok dengan Jupyter
-- LLM disimpan di `/workspace/models`
+- LLM disimpan di `/workspace/models` dari `bartowski/Qwen2.5-14B-Instruct-GGUF`
 - Workflow Qwen dikirim ke ComfyUI dalam format API
 - Disk dicek saat boot; template harus 50 GB
 

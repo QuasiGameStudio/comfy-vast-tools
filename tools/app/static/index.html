@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Wallpaper Generator</title>
+<style>
+:root { --bg:#0b0b0b; --fg:#e8e8e8; --muted:#888; --accent:#00d4aa; --card:#141414; --border:#2a2a2a; }
+*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif}
+body{background:var(--bg);color:var(--fg);min-height:100vh;display:flex;flex-direction:column}
+header{padding:1rem 1.5rem;border-bottom:1px solid var(--border);display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
+h1{font-size:1.25rem;font-weight:600}
+.controls{display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;margin-left:auto}
+label{font-size:0.875rem;color:var(--muted);display:flex;align-items:center;gap:0.35rem}
+input[type=number]{width:70px;padding:0.5rem;background:var(--card);border:1px solid var(--border);border-radius:6px;color:var(--fg);outline:none}
+input[type=number]:focus{border-color:var(--accent)}
+button{padding:0.6rem 1.2rem;background:var(--accent);color:#000;border:none;border-radius:6px;font-weight:600;cursor:pointer;transition:opacity .2s}
+button:hover{opacity:.85} button:disabled{opacity:.4;cursor:not-allowed}
+button.secondary{background:#2a2a2a;color:var(--fg)}
+main{flex:1;padding:1.5rem;overflow-y:auto}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:1rem}
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden;position:relative;display:flex;flex-direction:column;aspect-ratio:9/16}
+.card.selected{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+.card img{width:100%;height:100%;object-fit:cover}
+.card .overlay{position:absolute;inset:0;background:rgba(0,0,0,.6);display:flex;flex-direction:column;justify-content:space-between;padding:0.5rem;opacity:0;transition:opacity .2s}
+.card:hover .overlay{opacity:1}
+.badge{font-size:0.7rem;padding:0.2rem 0.5rem;border-radius:4px;background:var(--accent);color:#000;font-weight:600}
+.badge.uploaded{background:#4ade80}
+.prompt-text{font-size:0.7rem;color:#ccc;line-height:1.3;max-height:40px;overflow:hidden}
+.checkbox{position:absolute;top:0.5rem;right:0.5rem;width:1.2rem;height:1.2rem;accent-color:var(--accent);cursor:pointer}
+.toast{position:fixed;bottom:1.5rem;right:1.5rem;padding:1rem 1.5rem;background:var(--card);border:1px solid var(--border);border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,.5);display:flex;gap:0.75rem;align-items:center;transform:translateY(100px);opacity:0;transition:all .3s;z-index:100}
+.toast.show{transform:translateY(0);opacity:1}
+.toast.success{border-left:4px solid #4ade80}
+.toast.error{border-left:4px solid #f87171}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.95);display:flex;align-items:center;justify-content:center;z-index:200;opacity:0;pointer-events:none;transition:opacity .2s}
+.modal.show{opacity:1;pointer-events:auto}
+.modal img{max-width:90vw;max-height:90vh;object-fit:contain}
+.loading{display:flex;align-items:center;gap:0.5rem;color:var(--muted);font-size:0.875rem}
+.spinner{width:18px;height:18px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<header>
+<h1>🖼️ Wallpaper Generator</h1>
+<div class="controls">
+<label>Jumlah Prompt <input type="number" id="numPrompts" value="3" min="1" max="20"></label>
+<label>Batch/Prompt <input type="number" id="batchPerPrompt" value="2" min="1" max="10"></label>
+<button id="btnGenerate">Generate</button>
+<button id="btnUpload" class="secondary" disabled>Upload Terpilih</button>
+</div>
+</header>
+<main>
+<div id="gallery" class="gallery"></div>
+<div id="loading" class="loading" style="display:none"><div class="spinner"></div><span id="loadingText">Menyiapkan...</span></div>
+</main>
+<div id="toast" class="toast"></div>
+<div id="modal" class="modal" onclick="this.classList.remove('show')"><img id="modalImg"></div>
+<script>
+const gallery = document.getElementById('gallery');
+const toast = document.getElementById('toast');
+const modal = document.getElementById('modal');
+const modalImg = document.getElementById('modalImg');
+const loading = document.getElementById('loading');
+const loadingText = document.getElementById('loadingText');
+let selectedHashes = new Set();
+let eventSource = null;
+let totalExpected = 0;
+let received = 0;
+
+function showToast(msg, type='success') {
+    toast.textContent = msg;
+    toast.className = `toast ${type} show`;
+    setTimeout(() => toast.classList.remove('show'), 3000);
+}
+
+function updateUI() {
+    document.getElementById('btnUpload').disabled = selectedHashes.size === 0;
+}
+
+function createCard(data) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.dataset.hash = data.hash || '';
+    
+    const img = document.createElement('img');
+    img.src = data.path;
+    img.loading = 'lazy';
+    img.onclick = () => { modalImg.src = data.path; modal.classList.add('show'); };
+    
+    const overlay = document.createElement('div');
+    overlay.className = 'overlay';
+    overlay.innerHTML = `
+        <input type="checkbox" class="checkbox" ${data.hash && checkUploaded(data.hash) ? 'checked disabled' : ''}>
+        <div>
+            <span class="badge ${data.hash && checkUploaded(data.hash) ? 'uploaded' : ''}">
+                ${data.hash && checkUploaded(data.hash) ? '✓ Uploaded' : 'Belum Upload'}
+            </span>
+            <p class="prompt-text">${data.prompt}</p>
+    `;
+    
+    const checkbox = overlay.querySelector('.checkbox');
+    checkbox.onchange = (e) => {
+        e.stopPropagation();
+        if (checkbox.checked) selectedHashes.add(data.hash);
+        else selectedHashes.delete(data.hash);
+        card.classList.toggle('selected', checkbox.checked);
+        updateUI();
+    };
+    
+    card.append(img, overlay);
+    gallery.appendChild(card);
+    return card;
+}
+
+function checkUploaded(hash) {
+    // Cek via API nanti, untuk sekarang return false
+    return false;
+}
+
+async function connectSSE() {
+    if (eventSource) eventSource.close();
+    eventSource = new EventSource('/api/stream');
+    eventSource.onmessage = (e) => {};
+    eventSource.addEventListener('start', (e) => {
+        const d = JSON.parse(e.data);
+        totalExpected = d.total;
+        received = 0;
+        loading.style.display = 'flex';
+        loadingText.textContent = `Generate ${d.num_prompts} prompt × ${d.batch_per_prompt} batch = ${d.total} gambar...`;
+        document.getElementById('btnGenerate').disabled = true;
+    });
+    eventSource.addEventListener('image', (e) => {
+        const d = JSON.parse(e.data);
+        received++;
+        loadingText.textContent = `Generated ${received}/${totalExpected}...`;
+        createCard(d);
+    });
+    eventSource.addEventListener('complete', (e) => {
+        loading.style.display = 'none';
+        document.getElementById('btnGenerate').disabled = false;
+        showToast(`Selesai: ${received} gambar generated`);
+    });
+    eventSource.addEventListener('error', (e) => {
+        loading.style.display = 'none';
+        document.getElementById('btnGenerate').disabled = false;
+        showToast('Error: ' + JSON.parse(e.data).message, 'error');
+    });
+}
+
+document.getElementById('btnGenerate').onclick = async () => {
+    gallery.innerHTML = '';
+    selectedHashes.clear();
+    updateUI();
+    connectSSE();
+    const num = document.getElementById('numPrompts').value;
+    const batch = document.getElementById('batchPerPrompt').value;
+    await fetch('/api/generate', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: `num_prompts=${num}&batch_per_prompt=${batch}`
+    });
+};
+
+document.getElementById('btnUpload').onclick = async () => {
+    const hashes = Array.from(selectedHashes);
+    if (!hashes.length) return;
+    const btn = document.getElementById('btnUpload');
+    btn.disabled = true;
+    btn.textContent = 'Mengupload...';
+    try {
+        const res = await fetch('/api/upload-selected', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({hashes})
+        });
+        const data = await res.json();
+        data.results.forEach(r => {
+            if (r.status === 'mock_uploaded') {
+                const card = gallery.querySelector(`[data-hash="${r.hash}"]`);
+                if (card) {
+                    const badge = card.querySelector('.badge');
+                    badge.textContent = '✓ Uploaded';
+                    badge.classList.add('uploaded');
+                    card.querySelector('.checkbox').disabled = true;
+                }
+            }
+        });
+        showToast(`Uploaded ${hashes.length} gambar`);
+    } catch (e) {
+        showToast('Upload gagal: ' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Upload Terpilih';
+        updateUI();
+    }
+};
+
+// Init
+connectSSE();
+</script>
+</body>
+</html>

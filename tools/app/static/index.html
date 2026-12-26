@@ -12,9 +12,24 @@ header{padding:1rem 1.5rem;border-bottom:1px solid var(--border);display:flex;ga
 h1{font-size:1.25rem;font-weight:600}
 .controls{display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;margin-left:auto}
 label{font-size:0.875rem;color:var(--muted);display:flex;align-items:center;gap:0.35rem}
-input[type=number]{width:70px;padding:0.5rem;background:var(--card);border:1px solid var(--border);border-radius:6px;color:var(--fg);outline:none}
-input[type=number]:focus{border-color:var(--accent)}
+input[type=number],select,input[type=text]{padding:0.5rem;background:var(--card);border:1px solid var(--border);border-radius:6px;color:var(--fg);outline:none}
+input[type=number]{width:70px}
+input[type=text]{width:240px}
+input[type=number]:focus,select:focus,input[type=text]:focus{border-color:var(--accent)}
 input[type=file]{max-width:240px;color:var(--muted);font-size:0.8rem}
+.tabs{display:flex;gap:0.4rem;margin-left:0.5rem}
+.tab-btn{padding:0.4rem 0.85rem;background:#1a1a1a;color:var(--muted);border:1px solid var(--border);border-radius:6px;font-size:0.82rem;font-weight:600;cursor:pointer}
+.tab-btn.active{background:var(--accent);color:#000;border-color:var(--accent)}
+.mode-panel{display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap}
+.prompt-preview{padding:1rem 1.5rem;border-bottom:1px solid var(--border);background:#101010;display:none;flex-direction:column;gap:0.75rem}
+.prompt-preview.show{display:flex}
+.prompt-preview-header{display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap}
+.prompt-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:0.65rem;max-height:260px;overflow-y:auto}
+.prompt-item{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:0.55rem;display:flex;flex-direction:column;gap:0.4rem}
+.prompt-item-head{display:flex;justify-content:space-between;align-items:center;font-size:0.75rem;color:var(--muted)}
+.prompt-item textarea{width:100%;min-height:66px;background:#0b0b0b;color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:0.45rem;font-size:0.78rem;resize:vertical;outline:none}
+.prompt-item textarea:focus{border-color:var(--accent)}
+.btn-xs{padding:0.2rem 0.5rem;font-size:0.72rem;border-radius:4px}
 .file-meta{font-size:0.8rem;color:var(--muted)}
 button{padding:0.6rem 1.2rem;background:var(--accent);color:#000;border:none;border-radius:6px;font-weight:600;cursor:pointer;transition:opacity .2s}
 button:hover{opacity:.85} button:disabled{opacity:.4;cursor:not-allowed}
@@ -50,16 +65,44 @@ main{flex:1;padding:1.5rem;overflow-y:auto}
 <body>
 <header>
 <h1>🖼️ Wallpaper Generator</h1>
+<div class="tabs">
+<button type="button" class="tab-btn active" data-tab="llm">Generate via ComfyUI</button>
+<button type="button" class="tab-btn" data-tab="file">Upload CSV/Excel</button>
+</div>
 <div class="controls">
+<div id="panelLlm" class="mode-panel">
+<label>Tema <input type="text" id="llmTheme" placeholder="Random (atau isi tema, mis: cafe)"></label>
+<label>Jumlah <input type="number" id="llmCount" value="5" min="1" max="30"></label>
+<label>Res
+<select id="llmRes">
+<option value="1024x1792">1024x1792 (9:16)</option>
+<option value="1152x2048">1152x2048 (9:16)</option>
+</select>
+</label>
+<button id="btnGenPrompts" type="button">1. Generate Prompts</button>
+<button id="btnAutoAll" type="button" class="secondary">Auto (Prompt + Image)</button>
+</div>
+<div id="panelFile" class="mode-panel" style="display:none">
 <label>File prompt <input type="file" id="promptFile" accept=".csv,.xlsx,.xlsm"></label>
-<label>Batch/Prompt <input type="number" id="batchPerPrompt" value="1" min="1" max="10"></label>
 <span id="fileMeta" class="file-meta">Belum ada file</span>
-<button id="btnGenerate">Generate</button>
+<button id="btnGenerate" type="button">Generate</button>
+</div>
+<label>Batch/Prompt <input type="number" id="batchPerPrompt" value="1" min="1" max="10"></label>
 <button id="btnStop" class="danger" disabled>Stop</button>
 <button id="btnDownloadAll" class="secondary" disabled>Download All</button>
 <button id="btnUpload" class="secondary" disabled>Upload Terpilih</button>
 </div>
 </header>
+<section id="promptPreview" class="prompt-preview">
+<div class="prompt-preview-header">
+<span id="promptPreviewMeta" class="file-meta">0 prompt siap</span>
+<div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+<button id="btnDownloadCsv" type="button" class="secondary">Download CSV</button>
+<button id="btnGenFromPrompts" type="button">2. Generate Images</button>
+</div>
+</div>
+<div id="promptList" class="prompt-list"></div>
+</section>
 <main>
 <div id="gallery" class="gallery"></div>
 <div id="loading" class="loading" style="display:none"><div class="spinner"></div><span id="loadingText">Menyiapkan...</span></div>
@@ -79,6 +122,13 @@ const modal = document.getElementById('modal');
 const modalImg = document.getElementById('modalImg');
 const modalCaption = document.getElementById('modalCaption');
 const btnGenerate = document.getElementById('btnGenerate');
+const btnGenPrompts = document.getElementById('btnGenPrompts');
+const btnAutoAll = document.getElementById('btnAutoAll');
+const btnGenFromPrompts = document.getElementById('btnGenFromPrompts');
+const btnDownloadCsv = document.getElementById('btnDownloadCsv');
+const promptPreview = document.getElementById('promptPreview');
+const promptPreviewMeta = document.getElementById('promptPreviewMeta');
+const promptListEl = document.getElementById('promptList');
 const btnStop = document.getElementById('btnStop');
 const btnDownloadAll = document.getElementById('btnDownloadAll');
 const loading = document.getElementById('loading');
@@ -90,6 +140,138 @@ let received = 0;
 let shownPaths = new Set();
 let pollTimer = null;
 let lastNotifiedStatus = null;
+let generatedPrompts = [];
+
+document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.onclick = () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const tab = btn.dataset.tab;
+        document.getElementById('panelLlm').style.display = tab === 'llm' ? 'flex' : 'none';
+        document.getElementById('panelFile').style.display = tab === 'file' ? 'flex' : 'none';
+    };
+});
+
+function renderPromptList() {
+    promptListEl.innerHTML = '';
+    if (!generatedPrompts.length) {
+        promptPreview.classList.remove('show');
+        return;
+    }
+    promptPreview.classList.add('show');
+    promptPreviewMeta.textContent = `${generatedPrompts.length} prompt siap (bisa diedit sebelum generate)`;
+    generatedPrompts.forEach((item, idx) => {
+        const card = document.createElement('div');
+        card.className = 'prompt-item';
+        const head = document.createElement('div');
+        head.className = 'prompt-item-head';
+        head.innerHTML = `<span>#${idx + 1} (${item.width}x${item.height})</span>`;
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'danger btn-xs';
+        delBtn.textContent = 'Hapus';
+        delBtn.onclick = () => {
+            generatedPrompts.splice(idx, 1);
+            renderPromptList();
+        };
+        head.appendChild(delBtn);
+
+        const ta = document.createElement('textarea');
+        ta.value = item.prompt || '';
+        ta.oninput = () => { generatedPrompts[idx].prompt = ta.value; };
+
+        card.append(head, ta);
+        promptListEl.appendChild(card);
+    });
+}
+
+async function requestPromptsFromComfy() {
+    const count = parseInt(document.getElementById('llmCount').value || '5', 10);
+    const theme = document.getElementById('llmTheme').value || '';
+    const [width, height] = document.getElementById('llmRes').value.split('x').map(Number);
+
+    btnGenPrompts.disabled = true;
+    btnAutoAll.disabled = true;
+    loading.style.display = 'flex';
+    loadingText.textContent = `ComfyUI (Ollama) sedang men-generate ${count} prompt...`;
+
+    try {
+        const res = await fetch('/api/generate-prompts', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ count, theme, width, height })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Gagal generate prompt');
+        generatedPrompts = data.prompts || [];
+        renderPromptList();
+        showToast(`${generatedPrompts.length} prompt berhasil dibuat via ComfyUI`);
+        return generatedPrompts;
+    } finally {
+        btnGenPrompts.disabled = false;
+        btnAutoAll.disabled = false;
+        loading.style.display = 'none';
+    }
+}
+
+async function startGenerateFromPrompts() {
+    if (!generatedPrompts.length) {
+        showToast('Generate prompt dulu', 'error');
+        return;
+    }
+    gallery.innerHTML = '';
+    selectedHashes.clear();
+    shownPaths.clear();
+    lastNotifiedStatus = null;
+    updateUI();
+    loading.style.display = 'flex';
+    loadingText.textContent = 'Mengirim prompt ke Qwen Image 2.1...';
+    btnGenerate.disabled = true;
+    btnGenFromPrompts.disabled = true;
+    btnStop.disabled = false;
+    updateUI();
+
+    const batchPerPrompt = parseInt(document.getElementById('batchPerPrompt').value || '1', 10);
+    const res = await fetch('/api/generate-from-prompts', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ prompts: generatedPrompts, batch_per_prompt: batchPerPrompt })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+        loading.style.display = 'none';
+        btnGenerate.disabled = false;
+        btnGenFromPrompts.disabled = false;
+        btnStop.disabled = true;
+        showToast('Error: ' + (data.message || 'Generate gagal'), 'error');
+        return;
+    }
+    startPolling();
+}
+
+btnGenPrompts.onclick = async () => {
+    try {
+        await requestPromptsFromComfy();
+    } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+    }
+};
+
+btnGenFromPrompts.onclick = startGenerateFromPrompts;
+
+btnAutoAll.onclick = async () => {
+    try {
+        await requestPromptsFromComfy();
+        await startGenerateFromPrompts();
+    } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+    }
+};
+
+btnDownloadCsv.onclick = () => {
+    if (!generatedPrompts.length) return;
+    window.location.href = '/api/download-prompts';
+};
 
 function showToast(msg, type='success') {
     toast.textContent = msg;
@@ -181,6 +363,7 @@ function renderStatus(data) {
     }
     loading.style.display = 'none';
     btnGenerate.disabled = false;
+    if (btnGenFromPrompts) btnGenFromPrompts.disabled = false;
     btnStop.disabled = true;
     updateUI();
     if (data.status === 'complete') {

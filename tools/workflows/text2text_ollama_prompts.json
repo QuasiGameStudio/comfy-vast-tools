@@ -1,0 +1,29 @@
+{
+  "10": {
+    "class_type": "OllamaConnectivityV2",
+    "inputs": {
+      "url": "http://127.0.0.1:11434",
+      "model": "qwen2.5:14b",
+      "keep_alive": 0,
+      "keep_alive_unit": "minutes"
+    }
+  },
+  "12": {
+    "class_type": "OllamaGenerateV2",
+    "inputs": {
+      "connectivity": ["10", 0],
+      "system": "Anda adalah prompt engineer untuk ComfyUI Qwen-Image-2.1 (text-to-image). Generate prompt wallpaper HP 9:16 (portrait) untuk manusia realistis perempuan Indonesia dalam format JSON object {\"prompts\": [{\"prompt\": \"...\", \"negative_prompt\": \"...\", \"width\": 1024, \"height\": 1792, \"steps\": 25, \"cfg\": 1.0, \"sampler\": \"euler\", \"scheduler\": \"simple\", \"seed\": -1}]}.",
+      "prompt": "Generate 5 distinct wallpaper prompts for Indonesian women, 9:16 portrait (1024x1792), realistic photo style. Return ONLY valid JSON.",
+      "think": false,
+      "keep_context": false,
+      "format": "json"
+    }
+  },
+  "13": {
+    "class_type": "OllamaSaveContext",
+    "inputs": {
+      "context": ["12", 0],
+      "filename": "wallpaper_prompts"
+    }
+  }
+}

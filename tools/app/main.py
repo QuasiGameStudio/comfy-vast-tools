@@ -1,4 +1,5 @@
 import asyncio
+import csv
 import io
 import json
 import os
@@ -14,7 +15,14 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from comfy_client import COMFY_OUTPUT_DIR, COMFY_TEMP_DIR, GenerationCancelled, comfy_client
+from comfy_client import (
+    COMFY_OUTPUT_DIR,
+    COMFY_TEMP_DIR,
+    NEGATIVE_PROMPT,
+    OLLAMA_MODEL,
+    GenerationCancelled,
+    comfy_client,
+)
 from prompt_loader import load_prompts_from_bytes
 
 APP_PORT = int(os.getenv("APP_PORT", "17888"))
@@ -29,6 +37,7 @@ app.mount("/outputs", StaticFiles(directory=str(COMFY_OUTPUT_DIR)), name="output
 templates = Jinja2Templates(directory=str(STATIC_DIR))
 
 sse_clients: List[asyncio.Queue] = []
+generated_prompts_cache: List[Dict] = []
 job_state: Dict = {
     "status": "idle",
     "total": 0,
@@ -154,6 +163,119 @@ async def api_generate(
             "num_prompts": len(prompts),
             "batch_per_prompt": batch_per_prompt,
             "filename": file.filename,
+        },
+    )
+    background_tasks.add_task(run_generation, prompts, batch_per_prompt)
+    return JSONResponse({"status": "started", "total": total, "num_prompts": len(prompts)})
+
+
+@app.post("/api/generate-prompts")
+async def api_generate_prompts(request: Request):
+    global generated_prompts_cache
+    body = await request.json()
+    count = max(1, min(30, int(body.get("count", 5))))
+    theme = str(body.get("theme", "") or "").strip()
+    width = int(body.get("width", 1024))
+    height = int(body.get("height", 1792))
+    model = str(body.get("model") or OLLAMA_MODEL).strip()
+
+    try:
+        prompts = await comfy_client.generate_prompts(
+            count=count,
+            theme=theme,
+            width=width,
+            height=height,
+            model=model,
+        )
+    except Exception as exc:
+        return JSONResponse({"status": "error", "message": str(exc)}, status_code=500)
+
+    generated_prompts_cache = prompts
+    return JSONResponse({"status": "ok", "count": len(prompts), "prompts": prompts})
+
+
+@app.get("/api/download-prompts")
+async def api_download_prompts():
+    if not generated_prompts_cache:
+        return JSONResponse({"status": "error", "message": "Belum ada prompt yang di-generate"}, status_code=404)
+
+    fieldnames = [
+        "prompt",
+        "negative_prompt",
+        "width",
+        "height",
+        "steps",
+        "cfg",
+        "sampler",
+        "scheduler",
+        "seed",
+    ]
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=fieldnames)
+    writer.writeheader()
+    for item in generated_prompts_cache:
+        writer.writerow({k: item.get(k, "") for k in fieldnames})
+
+    filename = f"wallpaper-prompts-{datetime.now().strftime('%Y%m%d-%H%M%S')}.csv"
+    return StreamingResponse(
+        io.BytesIO(buf.getvalue().encode("utf-8")),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/generate-from-prompts")
+async def api_generate_from_prompts(request: Request, background_tasks: BackgroundTasks):
+    if job_state["status"] == "running":
+        return JSONResponse({"status": "error", "message": "Generate masih berjalan"}, status_code=409)
+
+    body = await request.json()
+    raw_prompts = body.get("prompts") or []
+    batch_per_prompt = max(1, int(body.get("batch_per_prompt", 1)))
+
+    prompts: List[Dict] = []
+    for item in raw_prompts:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("prompt", "")).strip()
+        if not text:
+            continue
+        prompts.append(
+            {
+                "prompt": text,
+                "negative_prompt": str(item.get("negative_prompt") or NEGATIVE_PROMPT),
+                "width": int(item.get("width") or 1024),
+                "height": int(item.get("height") or 1792),
+                "steps": int(item.get("steps") or 25),
+                "cfg": float(item.get("cfg") or 1.0),
+                "sampler": str(item.get("sampler") or "euler"),
+                "scheduler": str(item.get("scheduler") or "simple"),
+                "seed": int(item.get("seed") if item.get("seed") is not None else -1),
+            }
+        )
+
+    if not prompts:
+        return JSONResponse({"status": "error", "message": "Daftar prompt kosong"}, status_code=400)
+
+    total = len(prompts) * batch_per_prompt
+    job_state.update(
+        {
+            "status": "running",
+            "total": total,
+            "completed": 0,
+            "images": [],
+            "error": None,
+            "cancel_requested": False,
+        }
+    )
+    print(f"[generate] start from-prompts prompts={len(prompts)} total={total}", flush=True)
+    await sse_event(
+        "start",
+        {
+            "total": total,
+            "num_prompts": len(prompts),
+            "batch_per_prompt": batch_per_prompt,
+            "filename": "comfyui-ollama-prompts",
         },
     )
     background_tasks.add_task(run_generation, prompts, batch_per_prompt)
